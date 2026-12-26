@@ -226,6 +226,8 @@ serve `web/out/` with a static file server to inspect a build. The API remains
 a separate local process. Development and builds use Webpack, with system fonts
 and no build-time font download.
 
-The repository is MIT licensed. Imported sample assets and pretrained models
-retain their own licenses. DisCoder's upstream attribution is included in
+The repository is MIT licensed, and so are the weights of the three latent drum
+models and their decoder. The decoder started from DAC, which is MIT licensed too
+([kicks/nn/DAC_LICENSE](kicks/nn/DAC_LICENSE)). Imported sample assets and other
+pretrained models retain their own licenses. DisCoder's upstream attribution is included in
 [kicks/nn/DISCODER_LICENSE](kicks/nn/DISCODER_LICENSE).
