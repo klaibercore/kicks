@@ -6,10 +6,10 @@ import type { Backend } from "@/lib/api/types";
 
 const LABELS: Record<Backend, string> = { vae: "VAE", diffusion: "Diffusion", dsp: "Synth",
   parameters: "Neural synth", ddsp: "DDSP", noiseband: "Noise bands", hybrid: "Learned hybrid",
-  drumgan: "Conditional GAN", codec: "Codec prior", wavevae: "Waveform VAE" };
+  drumgan: "Conditional GAN", codec: "Codec prior", wavevae: "Waveform VAE", latent: "Latent diffusion" };
 
 /** Sampler-step presets offered in the studio; the API accepts any integer in its range. */
-const STEP_PRESETS = [25, 50, 100, 200];
+const STEP_PRESETS = [10, 25, 50, 100, 200];
 
 /**
  * Which model renders the instrument. Shown only when the server offers more
@@ -75,8 +75,10 @@ export function EnginePicker() {
             </Tabs>
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Experimental. The {backend === "codec" ? "codec prior" : "diffusion model"} writes audio from noise and follows the sliders
-            approximately. Each slider spans the corpus from its 1st to its 99th percentile, centred on the median hit.
+            {backend === "latent" ? "Trained on your samples. The model writes a new hit from noise and follows the sliders closely, not exactly." : (
+              <>Experimental. The {backend === "codec" ? "codec prior" : "diffusion model"} writes audio from noise and follows the sliders approximately.</>
+            )}{" "}
+            Each slider spans the corpus from its 1st to its 99th percentile, centred on the median hit.
             More steps take proportionally longer.
             {renderMs !== null ? (
               <>
@@ -94,7 +96,7 @@ export function EnginePicker() {
           </p>
         </>
       ) : null}
-      {!['vae','diffusion','dsp','codec'].includes(backend) ? (
+      {!['vae','diffusion','dsp','codec','latent'].includes(backend) ? (
         <p className="text-xs leading-relaxed text-muted-foreground">Experimental learned candidate. Sliders request measured descriptor values; target accuracy and sound quality depend on its training.</p>
       ) : null}
     </div>

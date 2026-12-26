@@ -385,7 +385,10 @@ def score_sample(
         sv = ref.to_score_space(spec.key, v)
         z = (sv - ref.median[spec.key]) / ref.sigma[spec.key]
         corpus = ref.values[spec.key]
-        pct = 100.0 * np.searchsorted(corpus, v) / len(corpus)
+        # Digital silence measures -120 dB everywhere, but its last bits differ
+        # between CPUs. Without a tolerance a reference built on another machine
+        # ranks every silent tail above the whole corpus.
+        pct = 100.0 * np.searchsorted(corpus, v - 1e-6 * max(1.0, abs(v))) / len(corpus)
 
         # One-sided leniency: an empty `low`/`high` hint means that direction is
         # not an artefact (a quieter noise floor than the corpus, say).

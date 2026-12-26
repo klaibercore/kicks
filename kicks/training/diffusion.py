@@ -112,6 +112,7 @@ def diffusion_loss(
     noise: torch.Tensor,
     cond_mask: torch.Tensor | None = None,
     reduce: bool = True,
+    amp: bool = False,
 ):
     """Mean squared velocity error at the given noise levels.
 
@@ -119,7 +120,10 @@ def diffusion_loss(
     validation splits its curve by noise level.
     """
     noisy = diffuse(audio, noise, sigmas)
-    predicted = model(noisy, sigmas, labels=labels, cond_mask=cond_mask)
+    # Only the network runs in half precision; the loss stays in float32.
+    with torch.autocast(audio.device.type, dtype=torch.bfloat16, enabled=amp):
+        predicted = model(noisy, sigmas, labels=labels, cond_mask=cond_mask)
+    predicted = predicted.to(audio.dtype)
     squared = (predicted - v_target(audio, noise, sigmas)).pow(2)
     return squared.mean() if reduce else squared.mean(dim=tuple(range(1, squared.dim())))
 
@@ -163,6 +167,7 @@ def train_diffusion(
     cond_dropout: float = 0.1,
     ema_decay: float = 0.999,
     grad_accum: int = 1,
+    amp: bool = False,
     eval_every: int = 0,
     eval_steps: int = 20,
     eval_samples: int = 8,
@@ -233,6 +238,7 @@ def train_diffusion(
         "batch_size": batch_size,
         "grad_accum": grad_accum,
         "effective_batch": batch_size * grad_accum,
+        "amp": amp,
         "val_split": val_split,
         "seed": seed,
         "cond_dropout": cond_dropout,
@@ -315,7 +321,7 @@ def train_diffusion(
                 noise = torch.randn(
                     audio.shape, generator=torch.Generator().manual_seed(seed + offset),
                 ).to(device)
-                per_sample = diffusion_loss(model, audio, labels, sigmas, noise, reduce=False)
+                per_sample = diffusion_loss(model, audio, labels, sigmas, noise, reduce=False, amp=amp)
                 if not torch.isfinite(per_sample).all():
                     raise FloatingPointError("Validation loss became non-finite")
                 for value, sigma in zip(per_sample.tolist(), sigmas.tolist()):
@@ -403,7 +409,7 @@ def train_diffusion(
                     sigmas = torch.rand(count, generator=noise_generator).to(device)
                     noise = torch.randn(audio.shape, generator=noise_generator).to(device)
                     keep = torch.rand(count, generator=noise_generator).to(device) >= cond_dropout
-                    loss = diffusion_loss(model, audio, labels, sigmas, noise, cond_mask=keep)
+                    loss = diffusion_loss(model, audio, labels, sigmas, noise, cond_mask=keep, amp=amp)
                     if not math.isfinite(loss.item()):
                         raise FloatingPointError("Training loss became non-finite")
                     (loss / _accumulation_group(index, batches, grad_accum)).backward()

@@ -180,6 +180,7 @@ def diffusion_train(
     batch_size: int = typer.Option(8, "--batch-size", "-b", help="Micro-batch size; waveform activations are far larger than spectrogram ones"),
     grad_accum: int = typer.Option(4, "--grad-accum", help="Micro-batches per optimizer step (effective batch = batch size x this)"),
     learning_rate: float = typer.Option(None, "--learning-rate", help="Defaults to 3e-5 for fine-tuning, 1e-4 for a new model"),
+    amp: bool = typer.Option(False, "--amp", help="Run the network in bfloat16; for CUDA only, slower on Apple Silicon"),
     cond_dropout: float = typer.Option(0.1, "--cond-dropout", min=0.0, max=0.99, help="Fraction of samples trained unconditioned; enables guidance at sampling (0 = off)"),
     ema_decay: float = typer.Option(0.999, "--ema-decay", min=0.0, max=0.9999, help="EMA decay for the weights that are validated and saved"),
     channels: str = typer.Option(None, "--channels", help="Comma-separated feature widths per scale"),
@@ -273,7 +274,7 @@ def diffusion_train(
         model, dataset, optimizer, profile,
         epochs=epochs, device=device, batch_size=batch_size, val_split=val_split,
         seed=seed, scheduler=scheduler, cond_dropout=cond_dropout,
-        ema_decay=ema_decay, grad_accum=grad_accum,
+        ema_decay=ema_decay, grad_accum=grad_accum, amp=amp,
         eval_every=eval_every, eval_steps=eval_steps, eval_samples=eval_samples,
         eval_guidance=eval_guidance, source_checkpoint=resume,
         run_name=run_name, intent=intent, hypothesis=hypothesis,
@@ -343,11 +344,22 @@ def diffusion_generate(
 def dashboard(
     port: int = typer.Option(6060, "--port", "-p", min=1, max=65535, help="Local dashboard port"),
     runs_dir: str = typer.Option(None, "--runs-dir", help="Training records root (default: output/training or KICKS_RUNS_DIR)"),
+    modal: bool = typer.Option(False, "--modal", help="Also mirror every launched Modal job into the dashboard while it runs"),
 ) -> None:
     """View live training KPIs, compare runs and edit experiment notes."""
+    import subprocess
+    from pathlib import Path
+
     from kicks.training.tracking import dashboard_server, runs_root
 
     root = runs_root(runs_dir)
+    mirror = None
+    if modal:
+        script = Path(__file__).resolve().parents[1] / "scripts/modal_train.py"
+        if root.resolve() != script.parents[1] / "output/training":
+            raise typer.BadParameter("the Modal mirror writes to output/training; omit --runs-dir", param_hint="--modal")
+        # Read-only: copies run records and samples, never starts or stops a job.
+        mirror = subprocess.Popen(["uv", "run", "--script", str(script), "live", "--all", "--confirm-cloud", "--interval", "15"])
     server = dashboard_server(root, port)
     print(f"Training dashboard: http://127.0.0.1:{port}", flush=True)
     print(f"Reading runs from {root.resolve()}", flush=True)
@@ -357,6 +369,8 @@ def dashboard(
         pass
     finally:
         server.server_close()
+        if mirror is not None:
+            mirror.terminate()
 
 
 @app.command()
@@ -835,6 +849,72 @@ def neural_models():
         'experimental':True,'weights_are_not_quality_approval':True},indent=2))
 
 
+@app.command("decoder-train")
+def decoder_train(
+    cache: str = typer.Option(..., "--cache", help="Directory written by python -m kicks.training.prepare"),
+    out: str = typer.Option(..., "--out", help="New candidate directory"),
+    steps: int = typer.Option(20000, "--steps", min=1),
+    batch_size: int = typer.Option(16, "--batch-size", min=1),
+    learning_rate: float = typer.Option(5e-5, "--learning-rate"),
+    interval: int = typer.Option(500, "--interval", min=1, help="Optimizer steps per dashboard row"),
+    max_minutes: float = typer.Option(120, "--max-minutes", help="Wall-clock budget; training ends cleanly there"),
+    latent_noise: float = typer.Option(0.1, "--latent-noise", min=0),
+    source: str = typer.Option(None, "--source", help="Continue from this decoder instead of DAC's"),
+    dac_weights: str = typer.Option(None, "--dac-weights", help="Also measure this untouched DAC checkpoint as a reference"),
+    device: str = typer.Option("cuda", "--device"),
+    seed: int = typer.Option(42, "--seed"),
+    intent: str = typer.Option(..., "--intent"),
+    hypothesis: str = typer.Option(..., "--hypothesis"),
+    success_criteria: str = typer.Option(..., "--success-criteria"),
+    run_name: str = typer.Option(None, "--run-name"),
+    runs_dir: str = typer.Option(None, "--runs-dir"),
+) -> None:
+    """Fine-tune the shared drum decoder on fixed codec latents."""
+    import json
+    from kicks.training.latent import train_decoder
+    print(json.dumps(train_decoder(
+        cache, out=out, steps=steps, batch_size=batch_size, learning_rate=learning_rate, interval=interval,
+        max_minutes=max_minutes, latent_noise=latent_noise, source=source, dac_weights=dac_weights, device=device, seed=seed,
+        intent=intent, hypothesis=hypothesis, success_criteria=success_criteria, run_name=run_name,
+        runs_dir=runs_dir), indent=2))
+
+
+@app.command("latent-train")
+def latent_train(
+    cache: str = typer.Option(..., "--cache", help="Directory written by python -m kicks.training.prepare"),
+    out: str = typer.Option(..., "--out", help="New candidate directory"),
+    instrument: str = INSTRUMENT,
+    codec: str = typer.Option(None, "--codec", help="Drum decoder used for the audio checks (default: the cache's DAC decoder)"),
+    steps: int = typer.Option(30000, "--steps", min=1),
+    batch_size: int = typer.Option(128, "--batch-size", min=1),
+    learning_rate: float = typer.Option(2e-4, "--learning-rate"),
+    interval: int = typer.Option(500, "--interval", min=1, help="Optimizer steps per dashboard row"),
+    listen_every: int = typer.Option(4, "--listen-every", min=1, help="Rows between rendered audio checks"),
+    max_minutes: float = typer.Option(120, "--max-minutes", help="Wall-clock budget; training ends cleanly there"),
+    width: int = typer.Option(384, "--width"),
+    layers: int = typer.Option(12, "--layers"),
+    heads: int = typer.Option(6, "--heads"),
+    dropout: float = typer.Option(0.1, "--dropout", min=0, max=0.9),
+    guidance: float = typer.Option(1.5, "--guidance", min=0, help="Slider guidance used for audio checks and serving"),
+    device: str = typer.Option("cuda", "--device"),
+    seed: int = typer.Option(42, "--seed"),
+    intent: str = typer.Option(..., "--intent"),
+    hypothesis: str = typer.Option(..., "--hypothesis"),
+    success_criteria: str = typer.Option(..., "--success-criteria"),
+    run_name: str = typer.Option(None, "--run-name"),
+    runs_dir: str = typer.Option(None, "--runs-dir"),
+) -> None:
+    """Train a slider-conditioned latent diffusion model for one instrument."""
+    import json
+    from kicks.training.latent import train_latent
+    print(json.dumps(train_latent(
+        cache, instrument or "kick", out=out, codec=codec, steps=steps, batch_size=batch_size,
+        learning_rate=learning_rate, interval=interval, listen_every=listen_every, max_minutes=max_minutes,
+        width=width, layers=layers, heads=heads, dropout=dropout, guidance=guidance, device=device, seed=seed,
+        intent=intent, hypothesis=hypothesis, success_criteria=success_criteria, run_name=run_name,
+        runs_dir=runs_dir), indent=2))
+
+
 @app.command('neural-train')
 def neural_train(
     kind:str=typer.Option(...,'--kind'),
@@ -873,7 +953,7 @@ def neural_generate(
     instrument:str=INSTRUMENT,
     count:int=typer.Option(8,'--count','-n',min=1),
     seed:int=typer.Option(0,'--seed',min=0,max=4294967295),
-    steps:int=typer.Option(25,'--steps',min=1,max=200),
+    steps:int=typer.Option(None,'--steps',min=1,max=200,help='Sampler steps (default: 10 for latent, 25 otherwise)'),
     target:list[str]=typer.Option(None,'--target',help='Raw descriptor KEY=VALUE; repeatable'),
     codec_checkpoint:str=typer.Option(None,'--codec-checkpoint'),
     conditions:str=typer.Option(None,'--conditions',help='JSON array of complete raw descriptor rows for matched comparisons'),

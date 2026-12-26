@@ -279,3 +279,32 @@ def test_validation_trend_keeps_the_ends_and_thins_evenly():
     assert trend[0] == 1.0 and trend[-1] == 1.0 / 201
     assert trend == sorted(trend, reverse=True)
     assert validation_trend(history[:4]) == [1.0, 0.5, 1.0 / 3, 0.25]
+
+
+def test_dashboard_serves_only_the_samples_a_run_lists(tmp_path):
+    import json
+    import threading
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    from kicks.training.tracking import TrainingRun, dashboard_server
+    run = TrainingRun(tmp_path, {"instrument": "kick", "backend": "latent"}, name="r")
+    run.epoch({"epoch": 1, "steps": 5, "val_loss": 0.5, "corpus_score": 90.0})
+    samples = run.directory / "samples"
+    samples.mkdir()
+    for name in ("listed.wav", "unlisted.wav"):
+        (samples / name).write_bytes(b"RIFFdata")
+    (samples / "samples.json").write_text(json.dumps([{"steps": 5, "clips": [{"file": "listed.wav", "label": "Hit 1"}]}]))
+    server = dashboard_server(tmp_path, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}/api/runs"
+    try:
+        assert json.load(urlopen(f"{base}/{run.id}/samples"))["sets"][0]["steps"] == 5
+        assert urlopen(f"{base}/{run.id}/samples/listed.wav").read() == b"RIFFdata"
+        assert json.load(urlopen(base))["runs"][0]["latest"]["corpus_score"] == 90.0
+        for name in ("unlisted.wav", "..%2Frun.json"):
+            with pytest.raises(HTTPError):
+                urlopen(f"{base}/{run.id}/samples/{name}")
+    finally:
+        server.shutdown()
+        server.server_close()

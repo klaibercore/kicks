@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from argparse import Namespace
 from hashlib import sha256
 from pathlib import Path
@@ -276,6 +277,34 @@ def test_live_keeps_watching_through_a_network_drop(tmp_path, monkeypatch, capsy
     assert "poll failed (OSError" in out and "connection back" in out and "job ended" in out
 
 
+def test_a_hung_poll_restarts_the_mirror_but_a_finished_one_does_not():
+    restarted = []
+    modal_train.restart_when_stuck({"since": time.monotonic()}, limit=0.1, restart=lambda: restarted.append(1)).join(2)
+    assert restarted == [1]
+    modal_train.restart_when_stuck({"since": None}, limit=0.1, restart=lambda: restarted.append(2)).join(0.4)
+    assert restarted == [1]
+
+
+def test_a_truncated_download_is_retried_and_then_refused(tmp_path):
+    from types import SimpleNamespace
+    entry = SimpleNamespace(path="m/best.pth", type=SimpleNamespace(name="FILE"), size=4, mtime=1)
+
+    class Volume:
+        def __init__(self, replies):
+            self.replies = replies
+
+        def listdir(self, *_, **__):
+            return [entry]
+
+        def read_file(self, _):
+            return [self.replies.pop(0)]
+
+    assert modal_train.download_volume_tree(Volume([b"12", b"1234"]), "m", tmp_path) == 1
+    assert (tmp_path / "best.pth").read_bytes() == b"1234"
+    with pytest.raises(OSError, match="2 of 4 bytes"):
+        modal_train.download_volume_tree(Volume([b"12"] * 3), "m", tmp_path)
+
+
 def test_an_interrupted_cloud_call_reports_that_nothing_was_recorded():
     assert modal_train.completed({"ok": True}, "x") == {"ok": True}
     with pytest.raises(RuntimeError, match="interrupted before Modal returned the image test"):
@@ -291,3 +320,44 @@ def test_cloud_commands_require_an_explicit_per_step_confirmation():
     with pytest.raises(ValueError, match="--confirm-cloud"):
         modal_train.require_cloud_confirmation(Namespace(confirm_cloud=False))
     modal_train.require_cloud_confirmation(Namespace(confirm_cloud=True))
+
+
+def _spec_args(**changes):
+    base = dict(
+        trainer="latent", instrument="snare", gpu="A10", run_name="n", intent="i", hypothesis="h",
+        success_criteria="s", model_dir="models/experiments/x", resume=None, codec=None, subset_manifest=None,
+        job_id="j", training_args=["--", "--steps", "10"], memory_gib=16, cpu=4, commit_interval_seconds=60, timeout_hours=1.5,
+    )
+    return Namespace(**{**base, **changes})
+
+
+def test_latent_and_decoder_launches_read_the_cache_and_carry_a_time_limit(monkeypatch):
+    monkeypatch.setattr(modal_train, "mapping_digest", lambda: "mapping")
+    monkeypatch.setattr(modal_train, "source_digest", lambda: "source")
+    spec = modal_train.build_spec(_spec_args())
+    command = modal_train.remote_training_command(spec, None)
+    assert spec["timeout_seconds"] == 5400 and "latent-train" in command and command[-2:] == ["--steps", "10"]
+    assert command[command.index("--cache") + 1].endswith("cache/drum-latents-v1")
+    decoder = modal_train.build_spec(_spec_args(trainer="decoder", instrument="drums"))
+    assert decoder["corpus"] is None and "decoder-train" in modal_train.remote_training_command(decoder, None)
+    for wrong in (dict(trainer="decoder"), dict(instrument="drums"), dict(resume="models/a.pth"), dict(timeout_hours=30),
+                  dict(training_args=["--", "--cache", "/elsewhere"])):
+        with pytest.raises(ValueError):
+            modal_train.build_spec(_spec_args(**wrong))
+
+
+def test_a_checkout_without_wavs_relies_on_the_uploaded_corpus_but_needs_the_record(tmp_path, monkeypatch):
+    data, mapping = _fixture(tmp_path)
+    monkeypatch.setattr(modal_train, "ROOT", tmp_path)
+    monkeypatch.setattr(modal_train, "EXPECTED_COUNTS", {"kicks": 2, "snares": 1, "hihats": 2})
+    monkeypatch.setattr(modal_train, "load_mapping", lambda path=mapping: json.loads(Path(path).read_text()))
+    monkeypatch.setattr(modal_train, "mapping_digest", lambda path=mapping: "digest")
+    monkeypatch.setattr(modal_train, "MAPPING", mapping)
+    assert modal_train.local_corpus_present()                              # a partial copy must still verify
+    for corpus in ("kicks", "snares", "hihats"):
+        for path in (data / corpus).iterdir():
+            path.unlink()
+        (data / corpus).rmdir()
+    assert modal_train.verify_local_corpus()["corpora"] is None
+    with pytest.raises(ValueError, match="never replaced"):
+        modal_train.command_rebuild_mapping(Namespace(confirm_cloud=True))

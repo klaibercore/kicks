@@ -137,6 +137,19 @@ def parse_diffusion_checkpoints(spec: str | None) -> dict[str, str]:
     return served
 
 
+def research_device(kind: str) -> str:
+    """CUDA, then Apple's GPU, then CPU; ``KICKS_RESEARCH_DEVICE`` overrides.
+
+    Only the latent family runs on MPS. The older research families render
+    through FFTs that need CUDA or the CPU.
+    """
+    chosen = os.environ.get('KICKS_RESEARCH_DEVICE')
+    if chosen:
+        return chosen
+    device = get_device().type
+    return 'cpu' if device == 'mps' and kind != 'latent' else device
+
+
 class ServerState:
     """Process-wide synthesis state, populated during the app lifespan."""
 
@@ -154,6 +167,9 @@ class ServerState:
         self.default_backend = "vae"
         self.research_checkpoints = {}
         self._research = {}
+        # One render at a time across instruments: they share a GPU and a decoder,
+        # and Metal aborts the process when two threads encode work at once.
+        self._research_lock = asyncio.Lock()
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -208,9 +224,9 @@ class ServerState:
         key=(profile.name,kind)
         if key not in self.research_checkpoints: raise KeyError(key)
         if key not in self._research:
-            engine=ResearchEngine(self.research_checkpoints[key],profile.name,device=os.environ.get('KICKS_RESEARCH_DEVICE','cpu'))
+            engine=ResearchEngine(self.research_checkpoints[key],profile.name,device=research_device(kind))
             if engine.kind!=kind: raise ValueError('configured research backend differs from checkpoint kind')
-            self._research[key]=ResearchState(profile,engine)
+            self._research[key]=ResearchState(profile,engine,self._research_lock)
         return self._research[key]
 
     @property

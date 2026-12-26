@@ -1,9 +1,11 @@
 # Modal training runbook
 
-Scope reviewed: **14 October 2026**. This optional research wrapper launches
-the existing **waveform-diffusion trainer only**. It does not launch the seven
-`neural-train` families or isolated upstream adapters in the
-[neural model guide](neural-models.md). Local Studio and Analysis run without
+Scope reviewed: **26 December 2026**. This optional research wrapper launches
+three trainers, chosen with `--trainer`: `diffusion` (waveforms, the default),
+`latent` (one slider-controlled model per drum) and `decoder` (the shared drum
+decoder, `--instrument drums`). It does not launch the `neural-train` families or
+isolated upstream adapters in the [neural model guide](neural-models.md). What the
+latent runs produced is in [How the drums were made](how-the-drums-were-made.md). Local Studio and Analysis run without
 Modal; no cloud launch is needed for setup or documentation checks.
 
 `scripts/modal_train.py` is a standalone uv script pinned to Modal 1.5.5. It
@@ -143,6 +145,31 @@ subset manifests; and writes `output/modal/local-corpus.json`.
 
    Sync updates `output/training` and the launched candidate model directory.
    Existing local `notes.json` and `notes.js` are never overwritten.
+
+## Latent models: prepare, launch, audit
+
+1. **A checkout without the corpus.** `verify` and `launch` accept a checkout that
+   has no local WAVs, as long as `data/corpus_ids.json` exists; the uploaded files
+   are still hashed against it. If that record is lost, `rebuild-mapping
+   --confirm-cloud` recreates it from the uploaded WAVs. That is a new content
+   baseline without sources or licenses, so restore a backup if there is one. The
+   command never replaces an existing record.
+2. **`prepare --confirm-cloud`** builds the shared cache once (about 5 minutes on an
+   A10): preprocessed audio, slider values, corpus metrics, a split by content hash
+   and the codec latents. It downloads DAC's MIT-licensed 44.1 kHz weights (307 MB).
+3. **`launch --trainer latent`** or **`--trainer decoder`**. `--timeout-hours` is a
+   hard limit on billed time; `--max-minutes` after `--` ends training cleanly
+   before it.
+4. **`live --all`**, or simply `uv run kicks dashboard --modal`, mirrors every
+   launched job, including ones started later. A poll that hangs for two minutes
+   restarts the mirror.
+5. **`audit --candidate SLUG=INSTRUMENT:CHECKPOINT`** measures checkpoints on the
+   unseen test fold beside the data and copies back only reports and blind pairs.
+
+Do not edit files under `kicks/` while an image is building; Modal refuses a
+folder that changes during the copy. Downloads made by this wrapper are checked
+for size. `modal volume get` is not: it reserves the full size first, so an
+interrupted download looks complete. Compare checksums if you use it.
 
 ## Proposed experiment sequence after the smoke
 

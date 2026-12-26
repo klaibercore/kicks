@@ -52,13 +52,13 @@ def test_noise_bank_replays_phase_but_learns_time_varying_energy():
 @pytest.mark.parametrize('kind',KINDS)
 def test_all_model_families_receive_gradients_and_replay(kind):
     torch.set_num_threads(2)
-    architecture={'channels':8,'frames':16} if kind=='codec' else {'length':8192} if kind!='parameters' else {}
+    architecture={'channels':8,'frames':16,'width':24,'layers':1,'heads':2} if kind=='latent' else {'channels':8,'frames':16} if kind=='codec' else {'length':8192} if kind!='parameters' else {}
     model=create_model(kind,'hihat',architecture)
     labels=torch.randn(2,5);model.set_labels(labels)
     if kind=='parameters':
         predicted,kl=model(torch.rand(2,7),labels);loss=predicted.square().mean()+kl*.01
-    elif kind=='codec':
-        predicted=model(torch.randn(2,8,16),torch.tensor([.2,.6]),labels);loss=predicted.square().mean()
+    elif kind in ('codec','latent'):
+        predicted=model(torch.randn(2,8,16),torch.tensor([.2,.6]),labels);loss=(predicted-1).square().mean()  # latent starts at zero output
     elif kind=='drumgan':
         predicted=model.sample(labels,3);loss=predicted.square().mean()
     elif kind=='wavevae':

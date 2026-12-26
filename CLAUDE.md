@@ -11,6 +11,7 @@
 - Implemented: HF/attack loss experiments, residual/latent options, soft log-variance bound, beta schedule controls, tracking, fidelity/listening reports, control audits and promotion records.
 - Implemented and first-trained: the descriptor-conditioned waveform diffusion backend (issue #3), merged 2026-09-19, trained on hi-hat subsets of 256 and 1,000 hits on 2026-09-20 (checkpoints under `models/experiments/diffusion-hihat-*`, runs in the dashboard, numbers in `docs/waveform-diffusion.md` → *First runs*). Blind listening is prepared (`scripts/diffusion_listening.py`, report `hihat-diffusion-1000-ab`) but unjudged. A checkpoint can be served experimentally beside the VAE (`kicks serve --diffusion hihat=PATH`, env `KICKS_DIFFUSION`; requests select it with `backend=diffusion`, the studio shows an Engine switch); nothing is promoted, and `kicks promote` does not know this backend. Do not describe it as a working alternative to the VAE, and do not compare the two beyond the measurements recorded. On this 8 GB Apple Silicon machine train on stratified subsets (`scripts/make_subset.py`) with `--batch-size 2 --grad-accum 4`, launched detached (`nohup … &`, verify the parent is `launchd`) so a session ending cannot kill it. Training phases wait for the user's go, each preceded by a summary of the previous phase.
 - Implemented experimentally: descriptor-conditioned physical-parameter CVAE, differentiable modal/noise CVAE (`ddsp`), time-varying noise-band CVAE (`noiseband`), learned modal/noise hybrid (`hybrid`), conditional waveform WGAN-GP (`drumgan`), waveform CVAE (`wavevae`), and matched-DAC latent sequence diffusion (`codec`). These are original compact implementations inspired by the methods; they do not load upstream DrumGAN/NoiseBandNet/RAVE weights. See `docs/neural-models.md` for contracts and current pilot limits. Training and sampling are manifest-bound and candidate-only. The existing VAE and waveform diffusion remain separate engines. Waveform-loss fine-tuning through the existing mel vocoder is still not implemented.
+- Implemented and trained at full scale (2026-12-26): `latent`, slider-conditioned flow matching over 72-channel latents of a frozen DAC encoder, one model per instrument, with one shared fine-tuned decoder (`kicks/nn/latent.py`, `kicks/training/latent.py`, `kicks/training/prepare.py`). Weights live locally in `models/experiments/latent-v1/`. Facts, numbers and mistakes: `docs/how-the-drums-were-made.md`. Automatic evidence only; blind pairs `*-latent-shipped` are unjudged, nothing is promoted.
 - Optional isolated local-weight adapters cover Stable Audio 3 Small SFX, Stable Audio Open Small, RAVE TorchScript with a trained prior (or explicit reconstruction source), AudioGen and MusicGen. Import/provider contract tests are not real-weight audio-quality validation. Do not accept model access terms or silently download nested encoder weights.
 
 ## Commands
@@ -24,7 +25,10 @@ uv run kicks instruments
 uv run kicks dashboard                       # Loopback viewer :6060
 uv run kicks serve                           # API :8080
 uv run kicks serve --backend dsp             # No corpus or checkpoint required
-uv run kicks neural-models                   # Seven local research families
+uv run kicks neural-models                   # Local research families
+uv run kicks serve --backend latent --neural-root models/experiments/latent-v1   # The trained drum models
+uv run kicks dashboard --modal               # Dashboard plus a read-only live mirror of all Modal jobs
+uv run --script scripts/modal_train.py audit --confirm-cloud --decoder DECODER --candidate SLUG=snare:CHECKPOINT -- --steps 10
 uv run kicks serve --backend dsp --neural-root models/experiments/neural-20261014  # Existing local pilots only
 uv run kicks serve --vocoder bigvgan          # Override all instrument defaults
 uv run kicks serve --griffin-lim              # No neural vocoder download; VAE still required
@@ -57,7 +61,7 @@ The API defaults to loopback. `kicks serve --backend dsp` starts without samples
 
 ## Required training workflow
 
-For remote waveform-diffusion work, follow `docs/modal-training.md`. Each cloud
+For remote work (`--trainer diffusion|latent|decoder`), follow `docs/modal-training.md`. Each cloud
 operation is a separate review gate. `plan` is local-only; `launch` is detached
 and must have a current `output/modal/corpus-verification.json` receipt. Corpus
 data is mounted read-only and results are written to `kicks-training`; `sync`
@@ -160,7 +164,7 @@ uv run kicks promote -i kick --run YOUR_RUN_ID \
 - The trainer verifies source bytes and fits statistics on training rows only. Validation and test never fall back to training. `parameters` requires a verified same-manifest/instrument fitted `--bank` and has no parameter-validation fold; `codec` requires one matched local native 44.1 kHz `--codec-checkpoint`.
 - `best.pth` and `last.pth` use `model_kind="drum_research_v1"`, with family, architecture, instrument/descriptor order, audio contract, source/manifest identities and training status. Load with `weights_only=True` and reject mismatches or untrained checkpoints. Codec inference verifies the exact decoder SHA-256.
 - `neural-generate --checkpoint PATH --out NEW_DIRECTORY` writes fresh WAVs, descriptor targets, identities and `audit/report.json`. For matched comparisons pass the same complete raw `--conditions` JSON rows, seed and count; compare the resulting `audit/` directories with `listening-compare`. Fresh generation has no paired reconstruction reference by default.
-- Serve candidates with repeatable `--neural INSTRUMENT:KIND=PATH`, `KICKS_RESEARCH`, or explicit `--neural-root ROOT` discovery of `ROOT/INSTRUMENT-KIND/best.pth`. Candidates load lazily; `--backend auto` still prefers VAE, configured waveform diffusion, then DSP. New candidates are never automatically selected or promoted. API candidate device defaults to CPU; `KICKS_RESEARCH_DEVICE=cuda` overrides it.
+- Serve candidates with repeatable `--neural INSTRUMENT:KIND=PATH`, `KICKS_RESEARCH`, or explicit `--neural-root ROOT` discovery of `ROOT/INSTRUMENT-KIND/best.pth`. Candidates load lazily; `--backend auto` still prefers VAE, configured waveform diffusion, then DSP. New candidates are never automatically selected or promoted. API candidate device is chosen by `research_device()`: CUDA, then MPS for `latent` only, then CPU; `KICKS_RESEARCH_DEVICE` overrides it. All research renders share one lock because Metal aborts on concurrent encoding.
 - Optional upstream adapters use `external-generate --spec JOB.json --python ISOLATED_PYTHON --out NEW_DIRECTORY`. Keep providers separate from the project environment. Local assets and nested cached components must exist; preserve native FLOAT audio and the explicit conforming steps. Do not treat text prompts as numerical descriptor conditioning.
 - Current evidence: 21 tiny candidate pilots and 84 finite, nonsilent WAVs. No listening judgments, useful-quality guarantee or promotion. Exact budgets, corpus coverage, artifact paths and upstream setup limits are in `docs/neural-models.md`.
 
@@ -177,6 +181,7 @@ Default root: `<KICKS_OUTPUT_DIR>/training` (normally `output/training`). Overri
 | `GET /api/runs` | List run summaries, each with a `trend`: validation loss thinned to at most 48 points for the run-list sparkline |
 | `GET /api/runs/<id>` | Full run, notebook and evidence |
 | `POST /api/runs/<id>/notes` | Partial JSON update of string-valued notebook fields |
+| `samples/samples.json`, `GET /api/runs/<id>/samples[/<file>]` | WAVs a latent or decoder run rendered while training; only files its manifest lists are served |
 | `GET /api/capabilities` | Viewer version and feature flags; the template degrades to charts-only against an older server |
 | `GET /api/fidelity`, `GET /api/fidelity/<slug>` | Listening-lab reports: `<output>/fidelity/*/report.json` plus every `fidelity` report attached to a run; the detail strips the blind key's `a_is`/`b_is` |
 | `GET /api/fidelity/<slug>/key` | The blind assignment, only when the listener reveals it |
@@ -209,6 +214,8 @@ Notebook keys: `objective`, `hypothesis`, `success_criteria`, `observations`, `d
 | `nn/vae.py`, `config.py` | VAE options, device selection (CUDA > MPS > CPU), metadata-aware checkpoint loading |
 | `nn/diffusion.py` | `WaveformUNet`, the angular v-prediction schedule, FiLM/null conditioning and the deterministic `v_sample` |
 | `nn/ddsp.py`, `nn/research.py` | Differentiable modal/noise renderer and seven original conditional model families |
+| `nn/latent.py` | `DrumCodec` (frozen DAC encoder, fixed linear bottleneck, tunable decoder), `LatentDenoiser`, and `finish_drums()`, the only finishing path |
+| `training/prepare.py`, `training/latent.py` | Shared cache with a content-hash split; decoder and latent trainers with wall-clock budgets and playable samples per stage |
 | `nn/discoder.py` | Inference port plus upstream `DISCODER_LICENSE`; fine-tuned DAC decoder from `descript-audio-codec` |
 | `analysis/descriptors.py`, `analysis/basis.py` | Descriptor measurements; PCA or closed-loop descriptor solve |
 | `analysis/calibration.py` | Fingerprinted descriptor basis and calibrated slider ranges |
@@ -247,6 +254,8 @@ Paths in the table are relative to `kicks/`.
 12. Eval references invalidate on instrument/corpus fingerprint (`--refresh-ref` forces rebuild). Corpus preparation must keep backups/quarantine manifests.
 13. Waveform diffusion keeps its own contract, separate from the VAE's. Preprocessing identity is `peak_safe_lufs_then_peak_0.9_v1` (the shared chain plus a fixed 0.9 peak); labels are measured on the scaled waveform, so conditioning target and generation target agree whatever the descriptor kinds are. Checkpoints carry `model_kind="waveform_diffusion"`, the full `architecture` block and the descriptor keys; `load_diffusion_from_checkpoint()` refuses another kind or another instrument's sliders. Descriptor mean/std come from the training split alone and live in model buffers, so raw profile units go in and out; the split's descriptor rows travel beside the weights as `label_bank` and are rebuilt on `--resume`, and `draw_labels()` resamples them rather than drawing independent Gaussians (that path survives only as a warned fallback). Resampling factors must be 1 or even and divide the length exactly. Texture seed and slider values stay separately seeded.
 
+14. Latent family: a prior and a decoder must share one latent space (`latent_space_id`, enforced by `ResearchEngine`). `finish_drums()` is used by the training checks, `scripts/audit_latent.py` and the studio; change it only there and re-audit. Decode in float32: bfloat16 leaves about 8 bits per sample. History rows are optimizer-step intervals (`steps_per_epoch`), not epochs. `reference` rows in a checkpoint must keep their original order or the likeness percentage is meaningless. Its split comes from the cache's `index.json`, not from `split_fingerprint()`.
+
 ## Vocoder and path configuration
 
 - Resolution: explicit backend request > `KICKS_VOCODER` > `profile.vocoder`. Current profile defaults: kick/snare `discoder`, hi-hat `bigvgan`.
@@ -273,6 +282,7 @@ Paths in the table are relative to `kicks/`.
 - Loss/model/schedules/fidelity/promotion: `uv run pytest -q tests/test_high_fidelity.py`; add/run checks covering the changed behavior.
 - Tracking/dashboard: `uv run pytest -q tests/test_training_tracking.py`; inspect desktop/mobile charts, live updates, note preservation and standalone HTML when UI behavior changes. The viewer serves both backends, so check a VAE run and a diffusion run, plus the Listening lab against a real `output/fidelity/*` report. The template is read per request, so HTML edits are live at once; server-side changes in `tracking.py` need the viewer restarted (the training process is separate and keeps its own copy). Fidelity detail responses include corpus sample paths — the viewer is loopback-only and never a publication path.
 - Waveform diffusion: `uv run pytest -q tests/test_diffusion.py tests/test_make_subset.py tests/test_diffusion_listening.py tests/test_modal_train.py tests/test_rename_corpus.py`. The Modal wrapper tests cover its local contracts only (corpus verification, spec validation, the restart guard, periodic commits, note-preserving sync); cloud behaviour is established by the reviewed gates in `docs/modal-training.md`. The tests cover the schedule, conditioning, target drawing, determinism, checkpoints, the tracked loop, subset building and the listening-pair writer only; they establish nothing about how the backend sounds. Evidence for this backend is `kicks eval --pattern`, the direct tail-floor / onset measurements and blind pairs from `scripts/diffusion_listening.py` (a generation A/B with `held_out: false`, never a reconstruction fidelity report); `kicks fidelity` and `scripts/validate_controls.py` are VAE-only.
+- Latent family and its cloud path: `uv run pytest -q tests/test_latent.py tests/test_modal_train.py tests/test_training_tracking.py`, then `modal_train.py audit` on the unseen fold before any claim about sound or control. The tests use a stand-in codec and establish contracts only.
 - Neural/hybrid and upstream adapters: `uv run pytest -q tests/test_neural_models.py tests/test_api_research.py tests/test_external_models.py`. These check gradients, replay, bounded training, source folds, metadata/codec guards, API preview/export and provider interfaces. Fake codec/provider tests do not establish real upstream compatibility or audio quality. Consult the neural guide for actual local DAC/pilot evidence and pending setup.
 - Controls/calibration/vocoders: relevant `tests/test_audio_controls.py` / `tests/test_discoder.py`; use matched waveform/control audits when claiming audio improvement. For snare/hi-hat identity changes, rerun `scripts/validate_controls.py --control identity --texture-seeds ...` and `scripts/compare_identity.py`, and report multi-onset counts and target errors separately for centre, axis and random probes.
 - Website: from `web/`, `pnpm lint`, `pnpm test`, then `pnpm build`; inspect affected views. Publishing generated analysis is a separate write step, not part of ordinary lint/build checks.
