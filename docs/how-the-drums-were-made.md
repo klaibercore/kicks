@@ -152,6 +152,14 @@ The studio uses CUDA when present, then Apple's GPU, then the CPU. The first com
 `drum-decoder/decoder.pth`. These files are local and not in Git. The second opens
 the dashboard and mirrors every launched Modal job while it runs.
 
+To publish them for the browser, write the web files, look at the folder, then
+upload it. The weights are MIT licensed, and the card is `docs/model-card.md`:
+
+```bash
+uv run python scripts/export_web.py --root models/experiments/latent-v1 --out output/web/kicks-latent
+hf upload thepaul/kicks-latent output/web/kicks-latent
+```
+
 Training it again, one reviewed step at a time (see the
 [Modal runbook](modal-training.md)):
 
