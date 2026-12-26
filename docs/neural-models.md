@@ -1,5 +1,11 @@
 # Neural and hybrid models
 
+**Added 26 December 2026:** an eighth family, `latent`, is trained at full scale and
+is the studio's best-measured engine. It has its own trainer
+(`kicks latent-train`, `kicks decoder-train`), its own cache and its own audit, all
+described in [How the drums were made](how-the-drums-were-made.md). Everything
+below describes the seven small October pilots.
+
 Implementation date: 14 October 2026. These are isolated research candidates
 for the local Studio. Existing VAE/vocoder and waveform diffusion paths remain
 available. No candidate is promoted or declared better on listening quality.
@@ -108,7 +114,9 @@ ignored; a fresh checkout must train candidates or supply compatible checkpoints
 The API defaults to `127.0.0.1:8080` and the web app to port 3000, as in the
 [README setup](../README.md#start-the-studio). If using `--port 8091` for a second
 API, set `NEXT_PUBLIC_KICKS_API_URL=http://127.0.0.1:8091` before starting the web
-app. API candidates run on CPU unless `KICKS_RESEARCH_DEVICE=cuda` is set.
+app. API candidates use CUDA when present. Without it, the `latent` family runs on
+Apple's GPU (MPS) and the other families on the CPU, because their FFT paths do not
+support MPS. `KICKS_RESEARCH_DEVICE=cuda|mps|cpu` overrides the choice.
 
 The new candidates report waveform measurements and requested-versus-measured
 descriptors. They do not provide a fitted corpus realism score. Existing

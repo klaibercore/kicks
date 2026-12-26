@@ -99,6 +99,8 @@ def train_research(kind, manifest, instrument='kick', *, out, bank=None, codec_c
     """Train a candidate in a new directory; never replace the active instrument."""
     if kind not in KINDS or min(epochs,max_steps,limit,validation_limit,batch_size)<1 or not 0<learning_rate<1:
         raise ValueError('invalid model or training budget')
+    if kind == 'latent':
+        raise ValueError('train the latent family with `kicks latent-train`; it reads a prepared cache')
     if device not in ('cpu','cuda'):
         raise ValueError('research training supports cpu or cuda; FFT branches need those devices')
     if not all(isinstance(v,str) and v.strip() for v in (intent,hypothesis,success_criteria)):

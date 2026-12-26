@@ -32,6 +32,25 @@ The API binds to `127.0.0.1:8080` by default. No account or external service is
 needed. Kits autosave in this browser; named kits and JSON import/export make
 it possible to keep several versions.
 
+### Play the trained drum models
+
+If `models/experiments/latent-v1/` is on this computer, start the API with it
+instead. Studio then opens on the **Latent diffusion** engine, trained on this
+corpus: five sliders per drum, a new hit with every variation, about 1.5 seconds
+per render on an 8 GB M1. It renders on CUDA when present, then on Apple's GPU,
+then on the CPU.
+
+```bash
+uv run kicks serve --backend latent --neural-root models/experiments/latent-v1
+```
+
+On slider settings from hits the models never saw, renders score like real hits
+(98, 98 and 96 of 100 for kick, snare and hi-hat). That is an automatic score;
+blind listening is still open. [How the drums were made](docs/how-the-drums-were-made.md)
+has the method, the comparison with waveform diffusion, the mistakes and the cost.
+
+### Work without any model
+
 The **Synth** engine works without a corpus, checkpoint or model download.
 Its physical controls show actual Hz, milliseconds and mix values. Decay is
 specified as amplitude time to −60 dB; pitch time is an exponential time
@@ -132,7 +151,7 @@ weights or fall back to training data.
 
 ## Neural and hybrid engines
 
-The [neural and hybrid model guide](docs/neural-models.md) covers the seven new
+The [neural and hybrid model guide](docs/neural-models.md) covers the
 trainable research families, their Studio integration, and optional isolated
 Stable Audio, RAVE and AudioCraft adapters. Candidate weights remain separate
 from the existing instrument checkpoints.
@@ -176,13 +195,16 @@ source and license records after numeric renaming. Corpora and weights are not
 tracked in Git. Analysis uses the checked-in browser-safe corpus summaries;
 regenerate them with `uv run kicks publish-analysis` after local analysis work.
 
-For training, begin with `uv run kicks dashboard`. Isolate candidate weights,
+For training, begin with `uv run kicks dashboard`. Add `--modal` to watch every
+cloud job live: the page shows all running jobs side by side, and latent and
+decoder runs can be played at each stage of training. Isolate candidate weights,
 record the experiment brief, and evaluate audio and controls. `kicks fidelity`,
 `scripts/validate_controls.py` and `kicks promote` remain VAE-specific; use
 `neural-generate` and the common waveform audits for the new candidates.
 The common one-shot audio contract remains 44.1 kHz mono and
 65,536 samples (about 1.486 seconds). Longer original recordings are retained.
 
+- [How the drums were made](docs/how-the-drums-were-made.md)
 - [Fidelity experiments and promotion](docs/high-fidelity-generation.md)
 - [Snare and hi-hat identity controls](docs/audio-identity-plan.md)
 - [Waveform diffusion design and historical measurements](docs/waveform-diffusion.md)

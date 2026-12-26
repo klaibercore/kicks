@@ -1,6 +1,7 @@
 """Strict checkpoint loading, deterministic rendering and common audio audits."""
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 import time
 
@@ -8,13 +9,28 @@ import numpy as np
 import soundfile as sf
 import torch
 
-from ..analysis.benchmark import audit_directory, file_hash, write_json
+from ..analysis.benchmark import audit_directory, file_hash, identity, write_json
 from ..audio.constants import AUDIO_LENGTH, SAMPLE_RATE
 from ..instruments import get_profile
 from ..nn.ddsp import finish_audio
+from ..nn.latent import finish_drums
 from ..nn.research import create_model
 from ..training.research import CHECKPOINT_KIND, load_codec
 from .procedural import render as render_dsp
+
+
+@lru_cache(maxsize=2)
+def _drum_decoder(path,digest,device):
+    from ..nn.latent import load_drum_codec
+    return load_drum_codec(path,device)
+
+
+def find_drum_decoder(checkpoint):
+    """The shared decoder beside a latent candidate, or in a sibling drum-decoder/."""
+    folder=Path(checkpoint).resolve().parent
+    for path in (folder/'decoder.pth',folder.parent/'drum-decoder'/'decoder.pth'):
+        if path.is_file(): return path
+    raise FileNotFoundError(f'latent candidate needs decoder.pth beside it or in {folder.parent/"drum-decoder"}')
 
 
 class ResearchEngine:
@@ -35,6 +51,13 @@ class ResearchEngine:
         if bank is None or bank.ndim!=2 or bank.shape[1]!=self.model.n_descriptors or not len(bank) or not torch.isfinite(bank).all():
             raise ValueError('checkpoint has no valid training label bank')
         self.model.label_bank=bank.cpu()
+        # Corpus metric rows travel with latent checkpoints, so likeness can be
+        # scored on a machine that has no copy of the corpus.
+        self.reference=None
+        if meta.get('reference'):
+            from ..analysis.evaluation import reference_from_rows
+            self.reference=reference_from_rows({k:v.double().numpy() for k,v in meta['reference'].items()},
+                                               meta['reference_files'],self.profile)
         self.codec=None
         if self.kind=='codec':
             contract=meta.get('codec') or {}
@@ -43,10 +66,23 @@ class ResearchEngine:
                 raise ValueError('matched codec identity mismatch')
             self.codec=load_codec(path,device)
         self.sha256=file_hash(self.path)
+        if self.kind=='latent':
+            from ..nn.latent import latent_space_id
+            path=Path(codec_checkpoint) if codec_checkpoint else find_drum_decoder(self.path)
+            digest=file_hash(path)
+            self.codec=_drum_decoder(str(path),digest,str(device))
+            if latent_space_id(self.codec)!=(meta.get('codec') or {}).get('latent_space'):
+                raise ValueError('drum decoder and latent model use different latent spaces')
+            # Either file changes the sound, so both identify a render.
+            self.sha256=identity({'model':self.sha256,'decoder':digest})
+
+    @property
+    def default_steps(self): return 10 if self.kind=='latent' else 25
 
     @torch.inference_mode()
-    def render(self,positions=None,*,targets=None,seed=0,steps=25):
+    def render(self,positions=None,*,targets=None,seed=0,steps=None):
         from .diffusion import slider_targets
+        steps=steps or self.default_steps
         if not isinstance(seed,int) or not 0<=seed<2**32: raise ValueError('invalid seed')
         if targets is None:
             targets=slider_targets(self.model,positions if positions is not None else [.5]*self.model.n_descriptors)
@@ -59,6 +95,9 @@ class ResearchEngine:
         elif self.kind=='codec':
             z=self.model.sample(labels,seed,steps)
             audio=finish_audio(self.codec.decode(z)[...,:AUDIO_LENGTH])[0,0].cpu().numpy()
+        elif self.kind=='latent':
+            z=self.model.sample(labels,seed,steps,guidance=float(self.metadata.get('guidance') or 1))
+            audio=finish_drums(self.codec.decode(z)[...,:AUDIO_LENGTH].cpu())[0,0].numpy()
         else:
             audio=self.model.sample(labels,seed)[0,0].cpu().numpy()
         if audio.shape!=(AUDIO_LENGTH,) or not np.isfinite(audio).all():
@@ -66,11 +105,12 @@ class ResearchEngine:
         return audio.astype(np.float32),labels[0].cpu().numpy()
 
 
-def generate_research(checkpoint,*,out,instrument=None,count=8,seed=0,steps=25,targets=None,codec_checkpoint=None,conditions=None):
+def generate_research(checkpoint,*,out,instrument=None,count=8,seed=0,steps=None,targets=None,codec_checkpoint=None,conditions=None):
     directory=Path(out)
     if directory.exists() or count<1 or not 0<=seed<2**32 or seed+count>2**32:
         raise ValueError('use a new output directory, a positive count and valid seed range')
     engine=ResearchEngine(checkpoint,instrument,codec_checkpoint=codec_checkpoint)
+    steps=steps or engine.default_steps
     if targets is not None:
         if set(targets)-set(engine.profile.descriptor_keys): raise ValueError('unknown descriptor target')
     if conditions is not None:

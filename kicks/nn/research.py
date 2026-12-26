@@ -14,7 +14,7 @@ from ..audio.constants import AUDIO_LENGTH
 from ..instruments import get_profile
 from .ddsp import NoiseBands, finish_audio, modal_body
 
-KINDS = ('parameters', 'ddsp', 'noiseband', 'hybrid', 'drumgan', 'codec', 'wavevae')
+KINDS = ('parameters', 'ddsp', 'noiseband', 'hybrid', 'drumgan', 'codec', 'wavevae', 'latent')
 
 
 class Conditioned(nn.Module):
@@ -217,4 +217,7 @@ def create_model(kind, instrument, architecture=None):
     if kind == 'drumgan': return DrumGAN(instrument, **architecture)
     if kind == 'codec': return CodecDenoiser(instrument, **architecture)
     if kind == 'wavevae': return WaveVAE(instrument, **architecture)
+    if kind == 'latent':
+        from .latent import LatentDenoiser
+        return LatentDenoiser(instrument, **architecture)
     return TextureVAE(instrument, kind=kind, **architecture)

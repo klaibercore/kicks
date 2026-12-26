@@ -102,6 +102,15 @@ def attach_report(directory: Path, kind: str, path, summary: dict, note: str = "
     return entry
 
 
+def read_samples(directory: Path) -> list:
+    """Sample sets a trainer rendered while running, oldest first."""
+    try:
+        sets = json.loads((directory / "samples" / "samples.json").read_text())
+        return [s for s in sets if isinstance(s, dict) and isinstance(s.get("clips"), list)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
 def fidelity_dirs(root: Path) -> dict:
     """Discover fidelity report directories: ``slug -> dir`` for the listening lab.
 
@@ -399,7 +408,7 @@ def dashboard_server(root: Path, port=6060) -> ThreadingHTTPServer:
                     return self.reply(200, TEMPLATE.read_text(), "text/html")
                 if parts == ["api", "capabilities"]:
                     return self.reply(200, {"viewer": 3, "listening": True, "instruments": True,
-                                            "trend": True})
+                                            "trend": True, "samples": True})
                 if parts == ["api", "fidelity"]:
                     rows = [fidelity_summary(read_fidelity(directory)["report"], directory)
                             for directory in fidelity_dirs(root).values()]
@@ -438,13 +447,27 @@ def dashboard_server(root: Path, port=6060) -> ThreadingHTTPServer:
                     for directory in root.iterdir():
                         try:
                             row = read_run(self.directory(directory.name))
-                            row["trend"] = validation_trend(row.pop("history", None) or [])
+                            history = row.pop("history", None) or []
+                            row["trend"] = validation_trend(history)
+                            # Latest audio checks, for the overview of parallel runs.
+                            row["latest"] = {key: next((h[key] for h in reversed(history) if h.get(key) is not None), None)
+                                             for key in ("epoch", "steps", "val_loss", "control_correlation", "corpus_score", "control_mae")}
                             records.append(row)
                         except (OSError, ValueError):
                             continue
                     return self.reply(200, {"runs": sorted(records, key=lambda r: r["started_at"], reverse=True)})
                 if len(parts) == 3 and parts[:2] == ["api", "runs"]:
                     return self.reply(200, read_run(self.directory(parts[2])))
+                if len(parts) == 4 and parts[:2] == ["api", "runs"] and parts[3] == "samples":
+                    return self.reply(200, {"sets": read_samples(self.directory(parts[2]))})
+                if len(parts) == 5 and parts[:2] == ["api", "runs"] and parts[3] == "samples":
+                    # Only names the run's own manifest lists are ever opened.
+                    directory = self.directory(parts[2])
+                    listed = {clip["file"] for group in read_samples(directory) for clip in group["clips"]}
+                    path = directory / "samples" / parts[4]
+                    if not AUDIO_NAME.fullmatch(parts[4]) or parts[4] not in listed or not path.is_file():
+                        return self.reply(404, {"error": "Not found"})
+                    return self.stream(path)
                 self.reply(404, {"error": "Not found"})
             except (OSError, ValueError):
                 self.reply(404, {"error": "Run not found"})
@@ -464,20 +487,22 @@ def dashboard_server(root: Path, port=6060) -> ThreadingHTTPServer:
                 except ValueError:
                     continue
                 if candidate.is_file():
-                    size = candidate.stat().st_size
-                    if size > MAX_AUDIO_BYTES:
-                        return self.reply(413, {"error": "Audio too large"})
-                    self.send_response(200)
-                    self.send_header("Content-Type", "audio/wav")
-                    self.send_header("Content-Length", str(size))
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.end_headers()
-                    with candidate.open("rb") as handle:
-                        while chunk := handle.read(1 << 20):
-                            self.wfile.write(chunk)
-                    return
+                    return self.stream(candidate)
             self.reply(404, {"error": "Audio not found"})
+
+        def stream(self, path: Path):
+            size = path.stat().st_size
+            if size > MAX_AUDIO_BYTES:
+                return self.reply(413, {"error": "Audio too large"})
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            with path.open("rb") as handle:
+                while chunk := handle.read(1 << 20):
+                    self.wfile.write(chunk)
 
         def do_POST(self):
             parts = self.route()

@@ -268,6 +268,23 @@ canvas.spec{width:100%;height:126px;display:block;background:var(--sunken);borde
 .emptyline{padding:34px 22px;text-align:center;color:var(--text-2)}
 .emptyline code{display:inline-block;margin-top:10px;background:var(--sunken);border-radius:6px;padding:8px 12px}
 
+/* Parallel runs and sounds while training */
+.livegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;margin:10px 0 24px}
+.livecard{display:grid;gap:7px;text-align:left;padding:12px 14px;border-radius:10px;height:auto;font-weight:400}
+.livecard b{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.livecard.on{border-color:var(--text)}
+.livecard .bar{height:4px;border-radius:2px;background:var(--sunken);overflow:hidden}
+.livecard .bar i{display:block;height:100%;background:var(--s1)}
+.livecard .nums{display:flex;gap:12px;font-size:12px;color:var(--text-3);flex-wrap:wrap}
+.livecard .nums span b{color:var(--text);font-size:12px;margin-left:4px}
+.soundrow{display:grid;grid-template-columns:86px minmax(0,1fr);align-items:center;gap:4px 8px;padding:8px 0;border-top:1px solid var(--line)}
+.soundrow>b{font-size:13px;font-weight:560}
+.soundrow>div{display:flex;gap:6px;flex-wrap:wrap}
+.soundbtn{padding:4px 9px;font-size:12px}
+.soundbtn.playing{border-color:var(--s1);color:var(--s1)}
+.soundbtn.ref{border-color:var(--ok)}
+.soundfacts{grid-column:2;font-size:12px;color:var(--text-3);white-space:normal;overflow-wrap:anywhere;min-width:0}
+
 /* Empty state, footer */
 .empty{max-width:620px;margin:12vh auto;text-align:left}
 .empty h1{font-size:30px;margin-bottom:12px}
@@ -303,7 +320,7 @@ footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line);display
   <div class="side-tools">
     <input id="search" type="search" placeholder="Search runs" aria-label="Search runs">
     <div class="seg" id="runChips" role="group" aria-label="Filter runs by instrument">
-      <button class="on" data-inst="all">All</button><button data-inst="kick">Kick</button><button data-inst="snare">Snare</button><button data-inst="hihat">Hi-hat</button>
+      <button class="on" data-inst="all">All</button><button data-inst="kick">Kick</button><button data-inst="snare">Snare</button><button data-inst="hihat">Hi-hat</button><button data-inst="drums">Shared</button>
     </div>
   </div>
   <nav id="runList" aria-label="Training runs"></nav>
@@ -311,6 +328,7 @@ footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line);display
 </aside>
 <main>
 <div id="connection" class="banner info hidden" role="status"></div>
+<section id="liveStrip" class="hidden" aria-label="Runs training now"><div class="section-title"><h2>Running now</h2><span class="muted" id="liveNote"></span></div><div class="livegrid" id="liveGrid"></div></section>
 <section id="empty" class="empty">
   <h1>No training runs yet</h1>
   <p>Start a run with its question and its test. Live metrics, blind listening and your notes appear here.</p>
@@ -365,6 +383,7 @@ footer{margin-top:28px;padding-top:14px;border-top:1px solid var(--line);display
   <div class="legend" id="legend"></div>
   <div class="panels" id="panels"></div>
   <details class="more" id="morePanels"><summary id="moreSummary">More metrics</summary><div class="panels" id="panelsMore"></div></details>
+  <section class="card table-card hidden" id="soundsCard"><div class="section-title"><h2>Sounds while training</h2><span class="muted" id="soundsNote"></span></div><div id="sounds"></div></section>
   <section class="card table-card"><div class="section-title"><h2>Recent epochs</h2><span class="muted" id="tableNote"></span></div><table><thead><tr id="epochHead"></tr></thead><tbody id="epochRows"></tbody></table></section>
   <section class="card details">
     <div><h2>Reading this run</h2><ul id="insights"></ul><div class="scope" id="scope"></div></div>
@@ -476,14 +495,14 @@ function duration(s){
 }
 const clock=s=>!finite(s)?'—':s<3600?`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`:`${Math.floor(s/3600)}:${String(Math.floor(s%3600/60)).padStart(2,'0')} h`;
 const rel=iso=>{const s=(Date.now()-Date.parse(iso))/1000;return s<75?'just now':s<3600?`${Math.floor(s/60)} min ago`:s<86400?`${Math.floor(s/3600)} h ago`:new Date(iso).toLocaleDateString([],{month:'short',day:'numeric'})};
-const instName=i=>({kick:'Kick',snare:'Snare',hihat:'Hi-hat'}[i]||i||'');
+const instName=i=>({kick:'Kick',snare:'Snare',hihat:'Hi-hat',drums:'All drums'}[i]||i||'');
 function el(tag,text,className){const node=document.createElement(tag);if(text!==undefined&&text!==null)node.textContent=text;if(className)node.className=className;return node}
 const SVGNS='http://www.w3.org/2000/svg';
 function svgEl(tag,attrs={},text){const n=document.createElementNS(SVGNS,tag);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,v);if(text!==undefined)n.textContent=text;return n}
 function banner(id,message){$(id).textContent=message||'';$(id).classList.toggle('hidden',!message)}
 const isDiffusion=run=>run?.config?.backend==='waveform_diffusion';
 const isResearch=run=>run?.config?.model_kind==='drum_research_v1';
-const researchNames={parameters:'Neural parameter synth',ddsp:'DDSP',noiseband:'Noise-band VAE',hybrid:'Learned hybrid',drumgan:'Conditional waveform GAN',codec:'DAC latent prior',wavevae:'Waveform VAE'};
+const researchNames={parameters:'Neural parameter synth',ddsp:'DDSP',noiseband:'Noise-band VAE',hybrid:'Learned hybrid',drumgan:'Conditional waveform GAN',codec:'DAC latent prior',wavevae:'Waveform VAE',latent:'Latent diffusion',drum_decoder:'Drum decoder'};
 const notesFields=['objective','hypothesis','success_criteria','observations','decision'];
 let runs=[],current=null,selected=params.get('run'),fetching=false,drafts=new Map();
 let tab=params.get('tab')||'overview';
@@ -540,10 +559,36 @@ const RESEARCH_METRICS=[
  {key:'learning_rate',title:'Learning rate',scale:'zero',exp:true},
  {key:'epoch_seconds',title:'Epoch time',unit:'s',scale:'zero'},
 ];
-const metricsFor=run=>isResearch(run)?RESEARCH_METRICS:isDiffusion(run)?DIFFUSION_METRICS:VAE_METRICS;
+const LATENT_METRICS=[
+ {key:'val_loss',title:'Validation loss',scale:'log',better:'down',note:'Held-out hits at fixed noise levels with fixed noise.'},
+ {key:'train_loss',title:'Train loss',scale:'log',better:'down',note:'Random levels and slider dropout. Not comparable with validation.'},
+ {key:'control_correlation',title:'Sliders followed',scale:'zero',better:'up',note:'Rank correlation between requested and measured slider values on fresh hits. 1 is perfect.'},
+ {key:'corpus_score',title:'Corpus likeness score',scale:'lin',better:'up',note:'Automatic 0 to 100 score of fresh hits against the corpus. A proxy, not a listening result.'},
+ {key:'frechet',title:'Distance to the corpus',scale:'log',better:'down',note:'Fréchet distance of the generated set in metric space. Lower is closer.'},
+ {key:'control_mae',title:'Slider target error',unit:'sd',scale:'zero',better:'down'},
+ {key:'val_loss_low_noise',title:'Validation, low noise',scale:'log',better:'down',more:true},
+ {key:'val_loss_high_noise',title:'Validation, high noise',scale:'log',better:'down',more:true},
+ {key:'corpus_score_pass',title:'Share scoring 70 or more',scale:'zero',better:'up',more:true},
+ {key:'learning_rate',title:'Learning rate',scale:'zero',exp:true,more:true},
+ {key:'epoch_seconds',title:'Interval time',unit:'s',scale:'zero',more:true},
+];
+const DECODER_METRICS=[
+ {key:'val_loss',title:'Held-out spectrogram error',scale:'lin',better:'down',note:'Seven-window log-mel distance on whole held-out hits. The first point is the original DAC decoder.'},
+ {key:'val_mel_kick',title:'Kicks',scale:'lin',better:'down'},
+ {key:'val_mel_snare',title:'Snares',scale:'lin',better:'down'},
+ {key:'val_mel_hihat',title:'Hi-hats',scale:'lin',better:'down'},
+ {key:'val_low_kick',title:'Kick low end, waveform error',scale:'lin',better:'down',note:'Below about 300 Hz, on held-out kicks.'},
+ {key:'train_mel',title:'Training spectrogram error',scale:'lin',better:'down',note:'Attack-weighted crops with latent noise.'},
+ {key:'critic_loss',title:'Critic loss',scale:'lin',note:'The critics tell real from decoded drums. Flat is healthy; near zero means they win.'},
+ {key:'feature_loss',title:'Critic feature distance',scale:'lin',more:true},
+ {key:'learning_rate',title:'Learning rate',scale:'zero',exp:true,more:true},
+ {key:'epoch_seconds',title:'Interval time',unit:'s',scale:'zero',more:true},
+];
+const metricsFor=run=>run?.config?.backend==='latent'?LATENT_METRICS:run?.config?.backend==='drum_decoder'?DECODER_METRICS:isResearch(run)?RESEARCH_METRICS:isDiffusion(run)?DIFFUSION_METRICS:VAE_METRICS;
 
 /* ============ horizontal axis ============ */
 function stepsPerEpoch(c){
+ if(finite(c.steps_per_epoch))return c.steps_per_epoch;
  if(!finite(c.train_samples)||!finite(c.batch_size)||c.batch_size<1)return null;
  const micro=c.backend==='waveform_diffusion'?Math.floor(c.train_samples/c.batch_size):Math.ceil(c.train_samples/c.batch_size);
  return Math.max(1,Math.floor(micro/(c.grad_accum||1)));
@@ -551,7 +596,7 @@ function stepsPerEpoch(c){
 const XMODES={
  epoch:{label:'Epoch',tick:v=>sig(v,3),point:(r)=>r.epoch},
  steps:{label:'Optimizer steps',tick:v=>sig(v,2),point:(r,c)=>{const s=stepsPerEpoch(c);return s?r.epoch*s:null}},
- samples:{label:'Hits seen',tick:v=>sig(v,2),point:(r,c)=>finite(c.train_samples)?r.epoch*c.train_samples:null},
+ samples:{label:'Hits seen',tick:v=>sig(v,2),point:(r,c)=>finite(c.steps_per_epoch)?(r.steps??r.epoch*c.steps_per_epoch)*c.batch_size:finite(c.train_samples)?r.epoch*c.train_samples:null},
  time:{label:'Time since start',tick:clock,point:(r,c,t)=>t.get(r.epoch)},
 };
 function elapsedByEpoch(run){
@@ -704,7 +749,7 @@ function fillReadout(section,metric){
  if(metric.unit)v.append(el('small',metric.unit));
  if(metric.count&&current.config.latent_dim)v.append(el('small',`of ${current.config.latent_dim}`));
  let detail='';
- if(metric.better==='down'&&vals.length>1){const best=vals.reduce((a,b)=>b[metric.key]<a[metric.key]?b:a);
+ if(metric.better&&vals.length>1){const best=vals.reduce((a,b)=>(metric.better==='up'?b[metric.key]>a[metric.key]:b[metric.key]<a[metric.key])?b:a);
   detail=best===last?`Best so far, epoch ${last.epoch}`:`Best ${sig(best[metric.key],metric.scale==='log'?4:3)} at epoch ${best.epoch}`}
  else if(metric.key==='learning_rate'&&finite(current.config.epochs))detail=`Epoch ${last.epoch} of ${current.config.epochs}`;
  else detail=`Epoch ${last.epoch}`;
@@ -734,7 +779,7 @@ function renderTrack(){
  const epochsTimed=h.filter(r=>r.epoch>0&&finite(r.epoch_seconds)),perEpoch=epochsTimed.length?epochsTimed.reduce((s,r)=>s+r.epoch_seconds,0)/epochsTimed.length:null;
  const left=perEpoch&&current.status==='running'?perEpoch*(E-done):null;
  const shown=current.status==='completed'?E:Math.max(last.epoch||0,p.epoch||0);
- $('trackEpoch').replaceChildren(document.createTextNode(`Epoch ${shown}`),el('small',`of ${E}`));
+ $('trackEpoch').replaceChildren(document.createTextNode(`${finite(c.steps_per_epoch)?'Interval':'Epoch'} ${shown}`),el('small',`of ${E}`));
  const best=current.best?.val_loss;
  const facts=[];
  const add=(b,rest)=>{const d=el('div');if(b)d.append(el('b',b));if(rest)d.append(document.createTextNode(b?' '+rest:rest));facts.push(d)};
@@ -862,22 +907,68 @@ function render(){
  if(first&&finite(last[detailKey]))insights.push(wave?`Low-noise validation loss went from ${sig(first[detailKey],3)} to ${sig(last[detailKey],3)}.`:`8–16 kHz detail error went from ${sig(first[detailKey],3)} dB to ${sig(last[detailKey],3)} dB.`);
  if(!wave&&finite(last.active_dims))insights.push(`${last.active_dims} of ${c.latent_dim} latent dimensions carry more than 0.01 nats of raw KL.`);
  const proxy=h.findLast(r=>finite(wave?r.control_mae:r.eval_proxy));
- insights.push(research?'Inspect the final-waveform generation audit, target errors and blind listening separately from these training objectives.':wave?(proxy?`Latest descriptor target error is ${sig(proxy.control_mae,3)} sd at epoch ${proxy.epoch}. It measures whether the sliders land, not whether the hit sounds right.`:'The descriptor target error has not been measured; it needs --eval-every.'):(proxy?`Latest generative proxy is ${sig(proxy.eval_proxy,3)} at epoch ${proxy.epoch}. It measures descriptor distributions, not listening quality.`:'The generative proxy has not been measured yet.'));
+ insights.push(finite(c.steps_per_epoch)?`Each row covers ${c.steps_per_epoch} optimizer steps, not a pass over the corpus. Listen to the sounds below the charts: the scores are proxies.`:research?'Inspect the final-waveform generation audit, target errors and blind listening separately from these training objectives.':wave?(proxy?`Latest descriptor target error is ${sig(proxy.control_mae,3)} sd at epoch ${proxy.epoch}. It measures whether the sliders land, not whether the hit sounds right.`:'The descriptor target error has not been measured; it needs --eval-every.'):(proxy?`Latest generative proxy is ${sig(proxy.eval_proxy,3)} at epoch ${proxy.epoch}. It measures descriptor distributions, not listening quality.`:'The generative proxy has not been measured yet.'));
  if(!(current.notes?.observations||'').trim())insights.push('No observations yet. Write down what you measured and heard before deciding anything.');
  if(!wave&&!research&&current.status==='completed'&&!(current.reports||[]).some(r=>r.kind==='fidelity'))insights.push(`No fidelity report is attached. Run kicks fidelity --run ${current.id} to measure rendered audio against matched references.`);
  $('insights').replaceChildren(...insights.map(t=>el('li',t)));
  $('scope').textContent=research?'These are experimental family-specific objectives. Parameter-bank fitting has no held-out validation; codec validation is in latent space. Neither establishes generation quality. Inspect the exact checkpoint, final audio and listening evidence.':wave?'These numbers measure a denoising objective and a descriptor proxy, not audio quality. Generate samples, measure them and listen before drawing a conclusion.':'Detail errors measure the decoded mel spectrogram before the vocoder. A lower error or a healthy latent space does not establish final audio quality: complete the waveform, listening and slider-control checks before promotion.';
- const fields=research?{instrument:'Instrument',backend:'Backend',device:'Device',optimizer:'Optimizer',learning_rate:'Learning rate',epochs:'Epoch limit',max_steps:'Step limit',batch_size:'Batch size',seed:'Seed',train_samples:'Training hits',val_samples:'Validation hits',architecture:'Architecture',parameters:'Parameters',checkpoint:'Candidate checkpoint',manifest_sha256:'Frozen manifest',split_fingerprint:'Selected source split',objective:'Training objective',validation_objective:'Validation objective',codec:'Matched codec',preprocessing:'Preprocessing'}:wave?{instrument:'Instrument',backend:'Backend',device:'Device',optimizer:'Optimizer',learning_rate:'Initial learning rate',epochs:'Epochs',batch_size:'Micro-batch',grad_accum:'Gradient accumulation',effective_batch:'Effective batch',cond_dropout:'Conditioning dropout',ema_decay:'EMA decay',length:'Samples per hit',descriptors:'Conditioning descriptors',architecture:'Architecture',parameters:'Parameters',seed:'Seed',train_samples:'Training hits',val_samples:'Validation hits',eval_every:'Control proxy interval',eval_steps:'Control proxy steps',source_checkpoint:'Source checkpoint',checkpoint:'Best checkpoint',split_fingerprint:'Data and split fingerprint',objective:'Objective',validation_objective:'Validation objective',preprocessing:'Preprocessing'}:{instrument:'Instrument',device:'Device',optimizer:'Optimizer',learning_rate:'Initial learning rate',epochs:'Epochs',beta:'Validation β',beta_floor:'β floor',free_bits:'Free bits',beta_cycles:'β cycles',batch_size:'Batch size',seed:'Seed',train_samples:'Training hits',val_samples:'Validation hits',latent_dim:'Latent dimensions',architecture:'Architecture',parameters:'Parameters',transient_weight:'Transient weight',hf_detail_weight:'HF detail weight',attack_change_weight:'Attack change weight',source_checkpoint:'Source checkpoint',checkpoint:'Best checkpoint',split_fingerprint:'Data and split fingerprint',validation_objective:'Validation objective',detail_metric:'Detail metric'};
+ const fields=research?{instrument:'Instrument',backend:'Backend',device:'Device',optimizer:'Optimizer',learning_rate:'Learning rate',epochs:'Epoch limit',max_steps:'Step limit',batch_size:'Batch size',seed:'Seed',train_samples:'Training hits',val_samples:'Validation hits',architecture:'Architecture',parameters:'Parameters',checkpoint:'Candidate checkpoint',manifest_sha256:'Frozen manifest',split_fingerprint:'Selected source split',objective:'Training objective',validation_objective:'Validation objective',codec:'Matched codec',preprocessing:'Preprocessing',...(c.native_dac_error?{native_dac_error:'Same error, untouched DAC'}:{})}:wave?{instrument:'Instrument',backend:'Backend',device:'Device',optimizer:'Optimizer',learning_rate:'Initial learning rate',epochs:'Epochs',batch_size:'Micro-batch',grad_accum:'Gradient accumulation',effective_batch:'Effective batch',cond_dropout:'Conditioning dropout',ema_decay:'EMA decay',length:'Samples per hit',descriptors:'Conditioning descriptors',architecture:'Architecture',parameters:'Parameters',seed:'Seed',train_samples:'Training hits',val_samples:'Validation hits',eval_every:'Control proxy interval',eval_steps:'Control proxy steps',source_checkpoint:'Source checkpoint',checkpoint:'Best checkpoint',split_fingerprint:'Data and split fingerprint',objective:'Objective',validation_objective:'Validation objective',preprocessing:'Preprocessing'}:{instrument:'Instrument',device:'Device',optimizer:'Optimizer',learning_rate:'Initial learning rate',epochs:'Epochs',beta:'Validation β',beta_floor:'β floor',free_bits:'Free bits',beta_cycles:'β cycles',batch_size:'Batch size',seed:'Seed',train_samples:'Training hits',val_samples:'Validation hits',latent_dim:'Latent dimensions',architecture:'Architecture',parameters:'Parameters',transient_weight:'Transient weight',hf_detail_weight:'HF detail weight',attack_change_weight:'Attack change weight',source_checkpoint:'Source checkpoint',checkpoint:'Best checkpoint',split_fingerprint:'Data and split fingerprint',validation_objective:'Validation objective',detail_metric:'Detail metric'};
  const describe=(k,v)=>v===null||v===undefined?'—':k==='architecture'?Object.entries(v).map(([a,b])=>`${a} ${Array.isArray(b)?b.join('/'):b}`).join(', ')||'default':Array.isArray(v)?v.join(', '):typeof v==='object'?JSON.stringify(v):typeof v==='number'?v.toLocaleString('en-US',{maximumFractionDigits:6}):String(v);
  $('config').replaceChildren(...Object.entries(fields).flatMap(([k,label])=>[el('dt',label),el('dd',describe(k,c[k]))]));
  $('runId').textContent=current.id;
  renderEvidence();
  /* table view: the accessible counterpart of the charts */
- const cols=research?[['epoch','Epoch'],['steps','Steps'],['train_loss','Training objective',4],['val_loss','Validation objective',4],['epoch_seconds','Seconds',3]]:wave?[['epoch','Epoch'],['val_loss','Validation',4],['val_loss_low_sigma','Low noise',4],['val_loss_mid_sigma','Mid noise',4],['val_loss_high_sigma','High noise',4],['control_mae','Target error',3],['learning_rate','Learning rate','e'],['epoch_seconds','Seconds',3]]:[['epoch','Epoch'],['val_loss','Validation',4],['hf_mae_db','2–16 kHz dB',3],['air_mae_db','8–16 kHz dB',3],['attack_mae_db','Attack dB',3],['active_dims','Active'],['beta','β',3],['learning_rate','Learning rate','e'],['epoch_seconds','Seconds',3]];
+ const cols=c.backend==='latent'?[['epoch','Interval'],['steps','Steps'],['train_loss','Train',4],['val_loss','Validation',4],['control_correlation','Sliders followed',3],['corpus_score','Likeness',3],['frechet','Distance',3],['epoch_seconds','Seconds',3]]:c.backend==='drum_decoder'?[['epoch','Interval'],['steps','Steps'],['val_loss','Held-out error',4],['val_mel_kick','Kick',4],['val_mel_snare','Snare',4],['val_mel_hihat','Hi-hat',4],['critic_loss','Critic',3],['epoch_seconds','Seconds',3]]:research?[['epoch','Epoch'],['steps','Steps'],['train_loss','Training objective',4],['val_loss','Validation objective',4],['epoch_seconds','Seconds',3]]:wave?[['epoch','Epoch'],['val_loss','Validation',4],['val_loss_low_sigma','Low noise',4],['val_loss_mid_sigma','Mid noise',4],['val_loss_high_sigma','High noise',4],['control_mae','Target error',3],['learning_rate','Learning rate','e'],['epoch_seconds','Seconds',3]]:[['epoch','Epoch'],['val_loss','Validation',4],['hf_mae_db','2–16 kHz dB',3],['air_mae_db','8–16 kHz dB',3],['attack_mae_db','Attack dB',3],['active_dims','Active'],['beta','β',3],['learning_rate','Learning rate','e'],['epoch_seconds','Seconds',3]];
  $('epochHead').replaceChildren(...cols.map(([,label])=>el('th',label)));
  $('tableNote').textContent=h.length>8?`Last 8 of ${h.length} rows. Export JSON for all of them.`:'';
  $('epochRows').replaceChildren(...h.slice(-8).reverse().map(r=>{const tr=el('tr');for(const[k,,d]of cols){const v=r[k];tr.append(el('td',k==='epoch'?(v===0?'0, baseline':String(v)):!finite(v)?'—':d==='e'?v.toExponential(2):d?sig(v,d):String(v),'num'))}return tr}));
- renderPanels();
+ renderPanels();renderLive();loadSounds();
+}
+
+/* ============ parallel runs ============ */
+function renderLive(){
+ const live=runs.filter(r=>r.status==='running'&&runState(r).key==='running');
+ $('liveStrip').classList.toggle('hidden',!live.length);
+ $('liveNote').textContent=live.length?`${live.length} run${live.length===1?'':'s'}${live.some(r=>r.config.execution?.provider==='modal')?', mirrored from Modal':''}`:'';
+ $('liveGrid').replaceChildren(...live.map(r=>{
+  const card=el('button',undefined,'livecard'+(r.id===current?.id?' on':''));card.type='button';card.onclick=()=>choose(r.id);
+  const p=r.progress||{},E=r.config.epochs||1,l=r.latest||{},done=Math.min(1,Math.max((l.epoch||0)/E,((p.epoch||1)-1+(p.batches?p.batch/p.batches:0))/E));
+  const bar=el('div',undefined,'bar'),fill=el('i');fill.style.width=(100*done).toFixed(1)+'%';bar.append(fill);
+  const nums=el('div',undefined,'nums num'),add=(k,v)=>{if(!finite(v))return;const s=el('span',k);s.append(el('b',sig(v,3)));nums.append(s)};
+  add('loss',l.val_loss);add('sliders',l.control_correlation);add('likeness',l.corpus_score);
+  card.append(el('b',r.name),bar,nums,el('span',`${(100*done).toFixed(0)} %, ${rel(r.updated_at)}`,'muted'));return card;
+ }));
+}
+
+/* ============ sounds while training ============ */
+const sounds={run:null,stamp:null,sets:[],audio:null,button:null};
+async function loadSounds(){
+ if(offline||!current)return;
+ const stamp=`${current.id}:${(current.history||[]).length}:${current.status}`;if(sounds.stamp===stamp)return;
+ const id=current.id;let sets=[];try{sets=(await get(`/api/runs/${id}/samples`)).sets}catch{}
+ if(id!==current.id)return;
+ const same=sounds.run===id&&JSON.stringify(sets)===JSON.stringify(sounds.sets);sounds.stamp=stamp;sounds.run=id;sounds.sets=sets;if(!same)renderSounds();
+}
+function playSound(button,file){
+ if(sounds.audio){sounds.audio.pause();sounds.button?.classList.remove('playing')}
+ sounds.audio=new Audio(`/api/runs/${sounds.run}/samples/${encodeURIComponent(file)}`);sounds.button=button;button.classList.add('playing');
+ sounds.audio.onended=()=>button.classList.remove('playing');sounds.audio.play().catch(()=>button.classList.remove('playing'));
+}
+function renderSounds(){
+ const sets=sounds.sets;$('soundsCard').classList.toggle('hidden',!sets.length);if(!sets.length)return;
+ $('soundsNote').textContent='The same hit at each stage. Buttons show the optimizer step.';
+ const rows=new Map();
+ for(const set of sets)for(const clip of set.clips){if(!rows.has(clip.label))rows.set(clip.label,[]);rows.get(clip.label).push({...clip,steps:set.steps})}
+ $('sounds').replaceChildren(...[...rows].map(([label,clips])=>{
+  const row=el('div',undefined,'soundrow'),list=el('div');row.append(el('b',label),list);
+  const own=clips.filter(c=>c.role!=='reference').sort((a,b)=>a.steps-b.steps),count=7;
+  /* First, last and evenly spaced stages between them: enough to hear the change. */
+  const stages=own.length<=count?own:Array.from({length:count},(_,i)=>own[Math.round(i*(own.length-1)/(count-1))]);
+  for(const clip of[...clips.filter(c=>c.role==='reference'),...stages]){
+   const b=el('button',clip.role==='reference'?'Original':clip.steps===0?'Before':sig(clip.steps,3),'soundbtn'+(clip.role==='reference'?' ref':''));b.type='button';b.setAttribute('aria-label',`Play ${label}, ${clip.role==='reference'?'original recording':`step ${clip.steps}`}`);b.onclick=()=>playSound(b,clip.file);list.append(b)}
+  const last=clips.filter(c=>c.targets).at(-1);
+  if(last)row.append(el('span','Latest, asked → got: '+Object.entries(last.targets).map(([k,v])=>`${k} ${sig(v,2)} → ${sig(last.measured[k],2)}`).join(', '),'soundfacts num'));
+  return row}));
 }
 
 /* ============ evidence ============ */

@@ -1,7 +1,7 @@
 export type InstrumentName = string;
 
 /** How a sound is synthesised: the VAE and a vocoder, or the waveform diffusion model. */
-export type Backend = "vae" | "diffusion" | "dsp" | "parameters" | "ddsp" | "noiseband" | "hybrid" | "drumgan" | "codec" | "wavevae";
+export type Backend = "vae" | "diffusion" | "dsp" | "parameters" | "ddsp" | "noiseband" | "hybrid" | "drumgan" | "codec" | "wavevae" | "latent";
 
 export interface InstrumentInfo {
   name: InstrumentName;

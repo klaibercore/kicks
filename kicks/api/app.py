@@ -131,8 +131,8 @@ def _resolve_diffusion(request: Request) -> DiffusionState:
         ) from None
 
 
-def _steps(request: Request) -> int:
-    raw = request.query_params.get("steps", str(DEFAULT_DIFFUSION_STEPS))
+def _steps(request: Request, default: int = DEFAULT_DIFFUSION_STEPS) -> int:
+    raw = request.query_params.get("steps", str(default))
     low, high = DIFFUSION_STEPS
     if not re.fullmatch(r"[0-9]{1,3}", raw) or not low <= int(raw) <= high:
         raise HTTPException(status_code=422, detail=f"steps must be an integer in [{low}, {high}]")
@@ -335,6 +335,11 @@ async def _evaluate_dsp(request: Request) -> dict:
     return body
 
 
+#: Research families that walk a sampler, with the default the studio shows and uses.
+#: Ten Heun steps of the latent model measured the same as twenty (docs/how-the-drums-were-made.md).
+STEPPED_RESEARCH={'codec':25,'latent':10}
+
+
 def _resolve_research(request):
     name=request.query_params.get('instrument') or state.default_instrument
     try:
@@ -347,7 +352,7 @@ def _resolve_research(request):
 
 async def _synthesize_research(request,inst):
     positions=_slider_positions(request,inst);seed=_texture_seed(request)
-    steps=_steps(request) if inst.engine.kind=='codec' else 25
+    steps=_steps(request,STEPPED_RESEARCH[inst.engine.kind]) if inst.engine.kind in STEPPED_RESEARCH else 25
     key=repr(('research',inst.engine.sha256,positions,seed,steps))
     cached=render_cache.get(key)
     if cached is None:
@@ -363,12 +368,14 @@ def _research_config(inst):
     low,high=slider_range(inst.model)
     return {'instrument':inst.profile.name,'display_name':inst.profile.display_name,
             'backend':inst.engine.kind,'vocoder':'none','control':'descriptor','variation':True,
-            'description':'Experimental learned candidate. Descriptor targets are approximate; audition before use.',
+            'description':('Learned from your samples. Each slider spans what real '+inst.profile.plural+' do; New variation keeps the settings and draws another hit.'
+                           if inst.engine.kind=='latent' else
+                           'Experimental learned candidate. Descriptor targets are approximate; audition before use.'),
             'calibration':None,'device':str(inst.engine.device),
             'choke_group':inst.profile.procedural.choke_group,
             'checkpoint':{'name':inst.engine.path.name,'epoch':inst.engine.metadata.get('epoch'),
                           'sha256':inst.engine.sha256,'run_id':inst.engine.metadata['training'].get('run_id')},
-            'steps':{'default':25,'min':10,'max':200} if inst.engine.kind=='codec' else None,
+            'steps':{'default':STEPPED_RESEARCH[inst.engine.kind],'min':10,'max':200} if inst.engine.kind in STEPPED_RESEARCH else None,
             'sliders':[{'id':i+1,'key':slider_key(d.label),'name':d.label,'min':0,'max':1,'default':.5,
                         'step':.01,'description':d.doc,'target_min':float(low[i]),'target_max':float(high[i])}
                        for i,d in enumerate(inst.profile.descriptors)]}
@@ -379,10 +386,16 @@ async def _evaluate_research(request):
     measured=label_waveform(peak_normalize(waveform),inst.profile)
     low,high=slider_range(inst.model)
     error=float(np.max(np.abs(measured-targets.numpy())/np.maximum(high-low,1e-6)))
+    metrics=analyze_hit(waveform[0].numpy(),inst.profile)
+    scored={'corpus_available':False,'verdicts':[]}
+    if metrics is not None and inst.engine.reference is not None:
+        report=score_sample('api',metrics,inst.engine.reference,inst.profile)
+        scored={'corpus_available':True,'score':report.score,'grade':report.grade,'likeness_pct':report.likeness_pct,
+                'verdicts':[{'metric':v.key,'symbol':v.symbol,'text':v.text,'percentile':v.percentile,'z':v.z}
+                            for v in report.verdicts]}
     return {'instrument':inst.profile.name,'backend':inst.engine.kind,
             'descriptors':dict(zip(inst.profile.descriptor_keys,map(float,measured))),
-            'metrics':analyze_hit(waveform[0].numpy(),inst.profile),'verdicts':[],
-            'corpus_available':False,'experimental':True,
+            'metrics':metrics,**scored,'experimental':True,
             'control_fit':{'max_normalized_error':error,
                            'targets':dict(zip(inst.profile.descriptor_keys,targets.tolist())),
                            'limited':error>.05,'seed':_texture_seed(request),'includes_effects':any(k in request.query_params for k in EFFECTS)}}
